@@ -2,8 +2,8 @@
 
 | | | |
 | :---: | :---: | :---: |
-| ![Screenshot 1](screenshots/IMG_20261223_180156.jpg.jpeg) | ![Screenshot 2](screenshots/IMG_20261223_180205.jpg.jpeg) | ![Screenshot 3](screenshots/IMG_20261223_180223.jpg.jpeg) |
-| ![Screenshot 4](screenshots/IMG_20261223_180235.jpg.jpeg) | ![App Icon](screenshots/ic_launcher_source.jpg.jpeg) | |
+| ![Screenshot 1](Screenshots/IMG_20261223_180156.jpg.jpeg) | ![Screenshot 2](Screenshots/IMG_20261223_180205.jpg.jpeg) | ![Screenshot 3](Screenshots/IMG_20261223_180223.jpg.jpeg) |
+| ![Screenshot 4](Screenshots/IMG_20261223_180235.jpg.jpeg) | ![App Icon](Screenshots/ic_launcher_source.jpg.jpeg) | |
 ```[cite: 1]
 
 Click the **Preview** tab in GitHub's editor to confirm all 5 load cleanly, then commit changes!
