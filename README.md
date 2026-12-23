@@ -1,3 +1,13 @@
+**Screenshots**
+
+| | | |
+| :---: | :---: | :---: |
+| ![Screenshot 1](screenshots/IMG_20261223_180156.jpg.jpeg) | ![Screenshot 2](screenshots/IMG_20261223_180205.jpg.jpeg) | ![Screenshot 3](screenshots/IMG_20261223_180223.jpg.jpeg) |
+| ![Screenshot 4](screenshots/IMG_20261223_180235.jpg.jpeg) | ![App Icon](screenshots/ic_launcher_source.jpg.jpeg) | |
+```[cite: 1]
+
+Click the **Preview** tab in GitHub's editor to confirm all 5 load cleanly, then commit changes!
+
 **🎄 XOX Christmas Edition**
 
 A festive Android Tic-Tac-Toe game crafted natively with **Kotlin** and **Jetpack Compose** by **Dev's Creations**. Built for clean responsiveness and holiday polish, it supports solo matches against a Minimax AI as well as local two-player sessions.
