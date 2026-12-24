@@ -89,6 +89,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -114,6 +117,7 @@ private val PineGlow = Color(0xFF2EE59D)
 
 private enum class Screen { MENU, SETTINGS, GAME }
 private enum class Mode { FRIEND, BOT }
+private enum class FirstMove { PLAYER, BOT }
 private enum class Difficulty { EASY, NORMAL, HARD }
 private enum class ThemeStyle { WINTERLANDS, PLAIN_DARK }
 private enum class BoardStyle { GLOW, PLAIN }
@@ -155,6 +159,7 @@ private data class FallingGift(
 private data class Prefs(
     val boardSize: Int = 3,
     val botDifficulty: Difficulty = Difficulty.NORMAL,
+    val firstMove: FirstMove = FirstMove.PLAYER,
     val musicEnabled: Boolean = true,
     val soundFxEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
@@ -166,12 +171,13 @@ private data class Prefs(
     val player2Name: String = "PLAYER 2"
 )
 
-private const val PREFS_NAME = "xox_christmas_prefs_v18"
+private const val PREFS_NAME = "xox_christmas_prefs_v20"
 
 private fun loadPrefs(context: Context): Prefs {
     val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val size = sp.getInt("boardSize", 3).let { if (it in listOf(3, 4, 5)) it else 3 }
     val diff = runCatching { Difficulty.valueOf(sp.getString("botDifficulty", "NORMAL")!!) }.getOrDefault(Difficulty.NORMAL)
+    val firstMove = runCatching { FirstMove.valueOf(sp.getString("firstMove", "PLAYER")!!) }.getOrDefault(FirstMove.PLAYER)
     val theme = runCatching { ThemeStyle.valueOf(sp.getString("themeStyle", "WINTERLANDS")!!) }.getOrDefault(ThemeStyle.WINTERLANDS)
     val board = runCatching { BoardStyle.valueOf(sp.getString("boardStyle", "GLOW")!!) }.getOrDefault(BoardStyle.GLOW)
     val style = runCatching { Playstyle.valueOf(sp.getString("playstyle", "STANDARD")!!) }.getOrDefault(Playstyle.STANDARD)
@@ -181,6 +187,7 @@ private fun loadPrefs(context: Context): Prefs {
     return Prefs(
         boardSize = size,
         botDifficulty = diff,
+        firstMove = firstMove,
         musicEnabled = sp.getBoolean("musicEnabled", true),
         soundFxEnabled = sp.getBoolean("soundFxEnabled", true),
         vibrationEnabled = sp.getBoolean("vibrationEnabled", true),
@@ -197,6 +204,7 @@ private fun savePrefs(context: Context, prefs: Prefs) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
         .putInt("boardSize", prefs.boardSize)
         .putString("botDifficulty", prefs.botDifficulty.name)
+        .putString("firstMove", prefs.firstMove.name)
         .putBoolean("musicEnabled", prefs.musicEnabled)
         .putBoolean("soundFxEnabled", prefs.soundFxEnabled)
         .putBoolean("vibrationEnabled", prefs.vibrationEnabled)
@@ -217,6 +225,8 @@ private class AudioEngine(private val scope: CoroutineScope) {
     private val loopBuf = buildWinterlandLoop()
     private var musicJob: Job? = null
     private var musicTrack: AudioTrack? = null
+    private var musicSettingEnabled: Boolean = false
+    private var isInForeground: Boolean = true
 
     fun playPop(enabled: Boolean) {
         if (enabled) scope.launch(Dispatchers.Default) { playStatic(popBuf) }
@@ -231,11 +241,31 @@ private class AudioEngine(private val scope: CoroutineScope) {
     }
 
     fun setMusicEnabled(enabled: Boolean) {
-        if (!enabled) {
-            stopMusic()
+        musicSettingEnabled = enabled
+        syncPlayback()
+    }
+
+    fun setForeground(foreground: Boolean) {
+        isInForeground = foreground
+        syncPlayback()
+    }
+
+    private fun syncPlayback() {
+        val shouldPlay = musicSettingEnabled && isInForeground
+        if (!shouldPlay) {
+            pauseOrStopMusic()
             return
         }
-        if (musicJob?.isActive == true) return
+        val existingTrack = musicTrack
+        if (existingTrack != null && musicJob?.isActive == true) {
+            runCatching {
+                if (existingTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    existingTrack.play()
+                }
+            }
+            return
+        }
+        musicJob?.cancel()
         musicJob = scope.launch(Dispatchers.Default) {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -257,7 +287,7 @@ private class AudioEngine(private val scope: CoroutineScope) {
             musicTrack = track
             track.write(loopBuf, 0, loopBuf.size)
             track.setLoopPoints(0, loopBuf.size, -1)
-            while (isActive) {
+            while (isActive && musicSettingEnabled && isInForeground) {
                 if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                     track.play()
                 }
@@ -266,10 +296,23 @@ private class AudioEngine(private val scope: CoroutineScope) {
         }
     }
 
-    fun stopMusic() {
+    private fun pauseOrStopMusic() {
+        musicTrack?.runCatching {
+            if (playState == AudioTrack.PLAYSTATE_PLAYING) {
+                pause()
+            }
+        }
+        if (!musicSettingEnabled) {
+            releaseMusic()
+        }
+    }
+
+    fun releaseMusic() {
         musicJob?.cancel()
         musicJob = null
         musicTrack?.runCatching {
+            pause()
+            flush()
             stop()
             release()
         }
@@ -514,6 +557,7 @@ class MainActivity : ComponentActivity() {
 fun XoxChristmasApp() {
     val context = LocalContext.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = remember { CoroutineScope(Dispatchers.Main) }
     val audio = remember { AudioEngine(scope) }
 
@@ -522,6 +566,7 @@ fun XoxChristmasApp() {
     var launchDialogMode by remember { mutableStateOf<Mode?>(null) }
     var selectedGrid by remember { mutableIntStateOf(prefs.boardSize) }
     var selectedDiff by remember { mutableStateOf(prefs.botDifficulty) }
+    var selectedFirstMove by remember { mutableStateOf(prefs.firstMove) }
     var selectedStyle by remember { mutableStateOf(prefs.playstyle) }
     var selectedTimer by remember { mutableIntStateOf(prefs.moveTimerSec) }
     var p1Input by remember { mutableStateOf(prefs.player1Name) }
@@ -530,6 +575,8 @@ fun XoxChristmasApp() {
     var showExitDialog by remember { mutableStateOf(false) }
 
     var mode by remember { mutableStateOf(Mode.FRIEND) }
+    var botSymbol by remember { mutableStateOf("O") }
+    var humanSymbol by remember { mutableStateOf("X") }
     var board by remember { mutableStateOf<List<String?>>(List(prefs.boardSize * prefs.boardSize) { null }) }
     var history by remember { mutableStateOf<List<List<String?>>>(emptyList()) }
     var turn by remember { mutableStateOf("X") }
@@ -551,8 +598,25 @@ fun XoxChristmasApp() {
     LaunchedEffect(prefs.musicEnabled) {
         audio.setMusicEnabled(prefs.musicEnabled)
     }
-    DisposableEffect(Unit) {
-        onDispose { audio.stopMusic() }
+    DisposableEffect(lifecycleOwner) {
+        val observer = object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) {
+                audio.setForeground(true)
+            }
+
+            override fun onPause(owner: LifecycleOwner) {
+                audio.setForeground(false)
+            }
+
+            override fun onDestroy(owner: LifecycleOwner) {
+                audio.releaseMusic()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            audio.releaseMusic()
+        }
     }
 
     fun updatePrefs(newPrefs: Prefs) {
@@ -577,6 +641,7 @@ fun XoxChristmasApp() {
         selectedMode: Mode,
         gridSize: Int,
         difficulty: Difficulty,
+        firstMove: FirstMove,
         playstyle: Playstyle,
         timerSec: Int,
         player1: String = prefs.player1Name,
@@ -589,6 +654,7 @@ fun XoxChristmasApp() {
             prefs.copy(
                 boardSize = gridSize,
                 botDifficulty = difficulty,
+                firstMove = firstMove,
                 playstyle = playstyle,
                 moveTimerSec = timerSec,
                 player1Name = cleanP1,
@@ -597,6 +663,13 @@ fun XoxChristmasApp() {
         )
         launchDialogMode = null
         mode = selectedMode
+        if (selectedMode == Mode.BOT && firstMove == FirstMove.BOT) {
+            botSymbol = "X"
+            humanSymbol = "O"
+        } else {
+            botSymbol = "O"
+            humanSymbol = "X"
+        }
         board = List(gridSize * gridSize) { null }
         history = emptyList()
         turn = "X"
@@ -611,6 +684,13 @@ fun XoxChristmasApp() {
     }
 
     fun nextRound() {
+        if (mode == Mode.BOT && prefs.firstMove == FirstMove.BOT) {
+            botSymbol = "X"
+            humanSymbol = "O"
+        } else {
+            botSymbol = "O"
+            humanSymbol = "X"
+        }
         board = List(prefs.boardSize * prefs.boardSize) { null }
         history = emptyList()
         turn = "X"
@@ -651,11 +731,15 @@ fun XoxChristmasApp() {
             when (outcome.winner) {
                 "X" -> {
                     scoreX++
-                    audio.playWin(prefs.soundFxEnabled)
+                    if (mode == Mode.BOT && botSymbol == "X") {
+                        audio.playLose(prefs.soundFxEnabled)
+                    } else {
+                        audio.playWin(prefs.soundFxEnabled)
+                    }
                 }
                 "O" -> {
                     scoreO++
-                    if (mode == Mode.BOT) {
+                    if (mode == Mode.BOT && botSymbol == "O") {
                         audio.playLose(prefs.soundFxEnabled)
                     } else {
                         audio.playWin(prefs.soundFxEnabled)
@@ -672,10 +756,10 @@ fun XoxChristmasApp() {
     fun handleUndo() {
         if (history.isEmpty()) return
         if (mode == Mode.BOT) {
-            val targetIdx = if (turn == "X") max(0, history.size - 2) else history.size - 1
+            val targetIdx = if (turn == humanSymbol) max(0, history.size - 2) else history.size - 1
             board = history[targetIdx]
             history = history.take(targetIdx)
-            turn = "X"
+            turn = humanSymbol
         } else {
             board = history.last()
             history = history.dropLast(1)
@@ -710,11 +794,11 @@ fun XoxChristmasApp() {
         }
     }
 
-    LaunchedEffect(screen, mode, turn, result, board) {
-        if (screen == Screen.GAME && mode == Mode.BOT && turn == "O" && result == null) {
+    LaunchedEffect(screen, mode, botSymbol, turn, result, board) {
+        if (screen == Screen.GAME && mode == Mode.BOT && turn == botSymbol && result == null) {
             delay(420)
-            chooseBotMove(board, prefs.boardSize, prefs.botDifficulty, prefs.playstyle, "O")?.let {
-                applyMove(it, "O")
+            chooseBotMove(board, prefs.boardSize, prefs.botDifficulty, prefs.playstyle, botSymbol)?.let {
+                applyMove(it, botSymbol)
             }
         }
     }
@@ -755,8 +839,8 @@ fun XoxChristmasApp() {
     val panelBg = if (isWinter) Color(0xB8071817) else Color(0xFF101218)
     val textColor = Color.White
     val mutedColor = if (isWinter) Color(0xFFFFE08A) else Color(0xFF9AA3B2)
-    val p1Label = prefs.player1Name
-    val p2Label = if (mode == Mode.BOT) "BOT" else prefs.player2Name
+    val p1Label = if (mode == Mode.BOT && botSymbol == "X") "BOT" else prefs.player1Name
+    val p2Label = if (mode == Mode.BOT && botSymbol == "O") "BOT" else prefs.player2Name
 
     Box(
         modifier = Modifier
@@ -824,10 +908,11 @@ fun XoxChristmasApp() {
                                     p2Input = prefs.player2Name
                                     launchDialogMode = Mode.FRIEND
                                 }
-                                FestiveMenuBtn(Crimson, CrimsonCore, panelBg, glowPulse, isGlowBoard, IconKind.ROBO, "AGAINST BOT", "${prefs.botDifficulty.name} • ${prefs.playstyle.name}", mutedColor) {
+                                FestiveMenuBtn(Crimson, CrimsonCore, panelBg, glowPulse, isGlowBoard, IconKind.ROBO, "AGAINST BOT", "${prefs.botDifficulty.name} • ${if (prefs.firstMove == FirstMove.BOT) "BOT 1ST" else "YOU 1ST"}", mutedColor) {
                                     triggerClickFx()
                                     selectedGrid = prefs.boardSize
                                     selectedDiff = prefs.botDifficulty
+                                    selectedFirstMove = prefs.firstMove
                                     selectedStyle = prefs.playstyle
                                     selectedTimer = prefs.moveTimerSec
                                     launchDialogMode = Mode.BOT
@@ -897,6 +982,18 @@ fun XoxChristmasApp() {
                                     }
 
                                     if (isBot) {
+                                        Text("FIRST MOVE", color = mutedColor, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ChoiceChip("PLAYER", selectedFirstMove == FirstMove.PLAYER, FrostCore, textColor, Modifier.weight(1f)) {
+                                                triggerClickFx()
+                                                selectedFirstMove = FirstMove.PLAYER
+                                            }
+                                            ChoiceChip("BOT", selectedFirstMove == FirstMove.BOT, CrimsonCore, textColor, Modifier.weight(1f)) {
+                                                triggerClickFx()
+                                                selectedFirstMove = FirstMove.BOT
+                                            }
+                                        }
+
                                         Text("BOT LEVEL", color = mutedColor, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Difficulty.entries.forEach { lvl ->
@@ -934,6 +1031,7 @@ fun XoxChristmasApp() {
                                             selectedMode = launchDialogMode!!,
                                             gridSize = selectedGrid,
                                             difficulty = selectedDiff,
+                                            firstMove = selectedFirstMove,
                                             playstyle = selectedStyle,
                                             timerSec = selectedTimer,
                                             player1 = p1Input,
@@ -1068,7 +1166,7 @@ fun XoxChristmasApp() {
                                         text = "1. Tap any empty cell to place X or O before the timer ends.\n" +
                                                 "2. If the timer runs out, a spot is auto-selected for that symbol.\n" +
                                                 "3. Match 3 in a row on 3×3 (or 4 in a row on 4×4 / 5×5).\n" +
-                                                "4. Pick Standard, Defensive, or Aggressive playstyle before start.",
+                                                "4. Pick Player or Bot first move, level & playstyle before start.",
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         lineHeight = 18.sp
@@ -1209,7 +1307,7 @@ fun XoxChristmasApp() {
                                                             .background(cellBg)
                                                             .border(1.dp, if (isGlowBoard) Gold.copy(alpha = 0.45f) else Color(0xFF282E3B))
                                                             .clickable {
-                                                                if (cell == null && result == null && !(mode == Mode.BOT && turn == "O")) {
+                                                                if (cell == null && result == null && !(mode == Mode.BOT && turn == botSymbol)) {
                                                                     applyMove(idx, turn)
                                                                 }
                                                             },
@@ -1279,7 +1377,7 @@ fun XoxChristmasApp() {
                                 }
                                 FooterBtn(IconKind.RESTART, "RESTART", Gold, GoldCore) {
                                     triggerClickFx()
-                                    startMatch(mode, prefs.boardSize, prefs.botDifficulty, prefs.playstyle, prefs.moveTimerSec, resetScores = true)
+                                    startMatch(mode, prefs.boardSize, prefs.botDifficulty, prefs.firstMove, prefs.playstyle, prefs.moveTimerSec, resetScores = true)
                                 }
                                 FooterBtn(IconKind.HOME, "MENU", GoldCore.copy(alpha = 0.6f), textColor) {
                                     triggerClickFx()
@@ -1415,7 +1513,6 @@ private fun ChristmasCharactersLayer(
             }
         }
 
-        // 1. TOP Santa sleigh flying left-to-right & dropping gift boxes
         val topSantaX = ((sec * 58f) % (w + 260f)) - 130f
         val topSantaY = h * 0.14f + sin(sec * 2.5f) * 10f
         drawSantaSleigh(topSantaX, topSantaY, dir = 1f, scale = 0.92f)
@@ -1450,12 +1547,10 @@ private fun ChristmasCharactersLayer(
             }
         }
 
-        // 2. BOTTOM Santa sleigh gliding across lower screen
         val botSantaX = w - (((sec * 46f) % (w + 260f)) - 130f)
         val botSantaY = h * 0.89f + sin(sec * 2.4f + 1.5f) * 8f
         drawSantaSleigh(botSantaX, botSantaY, dir = -1f, scale = 0.88f)
 
-        // 3. Hanging ornaments across top edge
         val ornamentXs = listOf(0.10f, 0.24f, 0.76f, 0.90f)
         val ornamentColors = listOf(Crimson, Gold, Frost, PineGlow)
         ornamentXs.forEachIndexed { i, fx ->
@@ -1468,7 +1563,6 @@ private fun ChristmasCharactersLayer(
             drawCircle(Color.White.copy(alpha = 0.75f), 3f, Offset(ox + swing - 3.5f, stringLen + 6.5f))
         }
 
-        // 4. Swaying Christmas dolls in bottom corners
         val swayLeft = sin(sec * 2.8f) * 7f
         val swayRight = sin(sec * 2.8f + PI.toFloat()) * 7f
 
@@ -1783,7 +1877,7 @@ private fun ActionSymbol(kind: IconKind, color: Color, size: Dp) {
                     quadraticTo(14f * sx, 5.5f * sx, 25f * sx, 14f * sx)
                     quadraticTo(14f * sx, 22.5f * sx, 3f * sx, 14f * sx)
                 }, color, style = stroke)
-                drawCircle(color, 3f * sx, Offset(14f * sx, 14f * sx), style = stroke)
+                drawCircle(color, 3f * sx, Offset(14f * sx, 14f * sx))
             }
         }
     }
